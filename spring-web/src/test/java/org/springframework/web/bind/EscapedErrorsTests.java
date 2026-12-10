@@ -90,4 +90,25 @@ public class EscapedErrorsTests {
 		assertTrue("Age error 2 code not escaped", "AGE_NOT_32 <tag>".equals(ageError2.getCode()));
 	}
 
+	@Test
+	public void testNoArgFieldErrorAccessorsEscapeRejectedValueAndMessage() {
+		TestBean tb = new TestBean();
+		tb.setName("<script>alert(1)</script>");
+
+		Errors errors = new EscapedErrors(new BindException(tb, "tb"));
+		errors.rejectValue("name", "NAME_INVALID", null, "message: <tag>");
+
+		FieldError fieldError = errors.getFieldError();
+		assertEquals("No-arg getFieldError() message escaped",
+				"message: &lt;tag&gt;", fieldError.getDefaultMessage());
+		assertEquals("No-arg getFieldError() rejected value escaped",
+				"&lt;script&gt;alert(1)&lt;/script&gt;", fieldError.getRejectedValue());
+
+		FieldError fieldErrorInList = errors.getFieldErrors().get(0);
+		assertEquals("No-arg getFieldErrors() message escaped",
+				"message: &lt;tag&gt;", fieldErrorInList.getDefaultMessage());
+		assertEquals("No-arg getFieldErrors() rejected value escaped",
+				"&lt;script&gt;alert(1)&lt;/script&gt;", fieldErrorInList.getRejectedValue());
+	}
+
 }

@@ -145,11 +145,11 @@ public class EscapedErrors implements Errors {
 	}
 
 	public List<FieldError> getFieldErrors() {
-		return this.source.getFieldErrors();
+		return escapeObjectErrors(this.source.getFieldErrors());
 	}
 
 	public FieldError getFieldError() {
-		return this.source.getFieldError();
+		return escapeObjectError(this.source.getFieldError());
 	}
 
 	public boolean hasFieldErrors(String field) {
