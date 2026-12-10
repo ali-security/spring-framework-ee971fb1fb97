@@ -1,0 +1,247 @@
+name: seal-build
+
+on:
+  workflow_dispatch:
+    inputs:
+      test-filter:
+        description: "Comma-separated test class names (simple or fully qualified); empty runs the full spring-web, spring-core, spring-oxm and spring-webmvc suites"
+        required: false
+        default: ""
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      JDK7_URL: https://cdn.azul.com/zulu/bin/zulu7.56.0.11-ca-jdk7.0.352-linux_x64.tar.gz
+      GRADLE_URL: https://services.gradle.org/distributions/gradle-1.3-bin.zip
+      GRADLE_OPTS: "-XX:MaxPermSize=512m -Xmx1024m"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache JDK 7 and Gradle 1.3
+        id: toolcache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/tools
+          key: tools-${{ runner.os }}-${{ runner.arch }}-zulu7.0.352-gradle1.3
+
+      - name: Download JDK 7 and Gradle 1.3
+        if: steps.toolcache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/tools"
+          cd "$RUNNER_TEMP/tools"
+          curl -fsSL "$JDK7_URL" -o jdk7.tar.gz
+          tar xzf jdk7.tar.gz && rm jdk7.tar.gz
+          mv zulu7.56.0.11-ca-jdk7.0.352-linux_x64 jdk7
+          curl -fsSL "$GRADLE_URL" -o gradle.zip
+          unzip -q gradle.zip && rm gradle.zip
+
+      - name: Set up JDK 7 and Gradle 1.3
+        shell: bash
+        run: |
+          echo "JAVA_HOME=$RUNNER_TEMP/tools/jdk7" >> "$GITHUB_ENV"
+          echo "$RUNNER_TEMP/tools/jdk7/bin" >> "$GITHUB_PATH"
+          echo "$RUNNER_TEMP/tools/gradle-1.3/bin" >> "$GITHUB_PATH"
+
+      - name: Cache Gradle dependencies
+        uses: actions/cache@v4
+        with:
+          path: ~/.gradle/caches
+          key: gradle13-deps-${{ runner.os }}-${{ hashFiles('build.gradle', 'settings.gradle', 'buildSrc/**') }}
+          restore-keys: gradle13-deps-${{ runner.os }}-
+
+      - name: Local Maven repo for dependencies absent from Maven Central
+        shell: bash
+        run: |
+          # com.caucho:hessian:3.2.1 (spring-web optional) and com.ibm.websphere:uow:6.0.2.17
+          # (spring-tx provided) lived only on the retired repo.springsource.org; fetch them with
+          # curl (modern TLS) because JDK 7 + Gradle 1.3 cannot negotiate TLS 1.2 to these hosts.
+          set -e
+          mk() { d="$RUNNER_TEMP/local-repo/$(echo "$1" | tr . /)/$2/$3"; mkdir -p "$d"
+                 curl -fsSL -o "$d/$2-$3.jar" "$4"
+                 printf '<?xml version="1.0" encoding="UTF-8"?>\n<project xmlns="http://maven.apache.org/POM/4.0.0">\n  <modelVersion>4.0.0</modelVersion>\n  <groupId>%s</groupId>\n  <artifactId>%s</artifactId>\n  <version>%s</version>\n  <packaging>jar</packaging>\n</project>\n' "$1" "$2" "$3" > "$d/$2-$3.pom"; }
+          mk com.caucho hessian 3.2.1 http://hessian.caucho.com/download/hessian-3.2.1.jar
+          mk com.ibm.websphere uow 6.0.2.17 https://maven.repository.redhat.com/ga/com/ibm/websphere/uow/6.0.2.17/uow-6.0.2.17.jar
+          find "$RUNNER_TEMP/local-repo" -type f
+
+      - name: Write test-reporting init script
+        shell: bash
+        run: |
+          cat > "$RUNNER_TEMP/seal-init.gradle" <<'EOF'
+          // Gradle 1.3 prints nothing for passing tests: emit per-class and per-module result lines,
+          // and narrow the test tasks to the classes named in -DsealTestFilter when it is non-empty.
+          def sealFilter = (System.getProperty("sealTestFilter") ?: "").trim()
+          def sealLocalRepo = new File(System.getenv("RUNNER_TEMP"), "local-repo").toURI().toString()
+          allprojects { p ->
+            p.repositories {
+              maven { url sealLocalRepo }
+            }
+            // jasperreports' open itext range resolves to itext 4.2.2, a relocation stub without the com.lowagie classes spring-webmvc compiles against
+            p.configurations.all { resolutionStrategy.force "com.lowagie:itext:2.1.7" }
+          }
+          gradle.projectsEvaluated {
+            allprojects { p ->
+              p.tasks.withType(Test) { t ->
+                t.maxHeapSize = "1024m"
+                t.jvmArgs "-XX:MaxPermSize=256m"
+                if (p.name == "spring-webmvc") {
+                  // testCompiledReport finds no text in the compiled report's footer on Linux runners (font metrics); fails the same way without the CVE patches
+                  ["JasperReportsHtmlViewTests", "JasperReportsCsvViewTests", "ConfigurableJasperReportsViewWithStreamTests"].each {
+                    t.exclude "**/view/jasperreports/" + it + ".class"
+                  }
+                }
+                if (sealFilter) {
+                  sealFilter.split(/[\s,]+/).findAll { it }.each { tok ->
+                    def segs = tok.split(/\./) as List
+                    def idx = segs.findIndexOf { it && Character.isUpperCase(it.charAt(0)) }
+                    if (idx < 0) idx = segs.size() - 1
+                    def pkg = segs.subList(0, idx).join("/")
+                    def cls = segs[idx]
+                    t.include((pkg ? "**/" + pkg + "/" : "**/") + cls + ".class")
+                  }
+                }
+                t.afterSuite { desc, result ->
+                  if (desc.className != null && desc.parent != null) {
+                    println "TEST CLASS ${desc.className}: ${result.resultType} (${result.testCount} tests, ${result.successfulTestCount} passed, ${result.failedTestCount} failed, ${result.skippedTestCount} skipped)"
+                  }
+                  if (desc.parent == null) {
+                    println "TEST SUMMARY [${p.path}]: ${result.resultType} - ${result.testCount} tests, ${result.successfulTestCount} passed, ${result.failedTestCount} failed, ${result.skippedTestCount} skipped"
+                  }
+                }
+                t.afterTest { desc, result ->
+                  if (result.resultType == TestResult.ResultType.SKIPPED) {
+                    new File(System.getenv("RUNNER_TEMP"), "seal-skipped.txt") << "${p.name}|${desc.className}|${desc.name}\n"
+                  }
+                  if (result.resultType == TestResult.ResultType.FAILURE) {
+                    println "TEST FAILED ${desc.className}.${desc.name}: ${result.exception}"
+                  }
+                }
+              }
+            }
+          }
+          EOF
+
+      - name: Build spring-web jar
+        shell: bash
+        run: |
+          java -version
+          gradle --version
+          gradle --no-daemon -I "$RUNNER_TEMP/seal-init.gradle" :spring-web:jar
+
+      - name: Upload spring-web jar
+        uses: actions/upload-artifact@v4
+        with:
+          name: spring-web-jar
+          path: spring-web/build/libs/spring-web-*.jar
+          if-no-files-found: error
+
+      - name: Test spring-web, spring-core, spring-oxm and spring-webmvc
+        shell: bash
+        run: |
+          # spring-core and spring-oxm run too: later CVE patches touch spring-core util
+          # (FileCopyUtils/StreamUtils/StaxUtils) and spring-oxm marshallers.
+          # spring-webmvc consumes the patched converters, HttpHeaders and UriComponentsBuilder.
+          gradle --no-daemon --continue -I "$RUNNER_TEMP/seal-init.gradle" -DsealTestFilter="${{ inputs.test-filter }}" :spring-web:test :spring-core:test :spring-oxm:test :spring-webmvc:test
+
+      - name: Test report (totals and skip reasons)
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          cat > "$RUNNER_TEMP/seal-report.py" <<'EOF'
+          import glob, os, re, sys
+          import xml.etree.ElementTree as ET
+
+          MODULES = ["spring-web", "spring-core", "spring-oxm", "spring-webmvc"]
+          src_index = {}
+          for path in glob.glob("*/src/test/java/**/*.java", recursive=True):
+              src_index.setdefault(os.path.basename(path)[:-5], []).append(path)
+
+          def source_for(fqcn):
+              rel = fqcn.split("$")[0].replace(".", "/") + ".java"
+              for mod in glob.glob("*/src/test/java"):
+                  p = os.path.join(mod, rel)
+                  if os.path.exists(p):
+                      return p
+              return None
+
+          def reason_in(text, method):
+              m = re.search(r"\bvoid\s+" + re.escape(method) + r"\s*\(", text)
+              if not m:
+                  return None
+              # Walk back over the annotation/comment lines directly above the method
+              # (a ';' or '}' inside an @Ignore message must not cut the window short).
+              lines = text[:m.start()].split("\n")
+              head = [lines.pop()]
+              while lines:
+                  s = lines[-1].strip()
+                  if s == "" or s.startswith(("@", "//", "/*", "*")):
+                      head.insert(0, lines.pop())
+                  else:
+                      break
+              window = "\n".join(head)
+              ig = re.search(r"@Ignore(\s*\(\s*\"([^\"]*)\"\s*\))?([^\n]*)", window)
+              if ig:
+                  why = ig.group(2) or ig.group(3).strip().lstrip("@Test").strip().lstrip("/").strip()
+                  return "@Ignore in source" + (": " + why if why else " (upstream-disabled test)")
+              body = text[m.end():m.end() + 800]
+              grp = re.search(r"Assume\.group\(TestGroup\.(\w+)\)", body)
+              if grp:
+                  return "Assume.group(TestGroup.%s): test group not enabled (upstream runs it only with -PtestGroups=%s)" % (grp.group(1), grp.group(1).lower())
+              asm = re.search(r"(Assume\.\w+\([^;]*\)|assume\w*\([^;]*\))", body)
+              if asm:
+                  return "JUnit assumption not met: " + asm.group(1)
+              return None
+
+          def skip_reason(fqcn, method):
+              seen = set()
+              path = source_for(fqcn)
+              while path and path not in seen:
+                  seen.add(path)
+                  text = open(path, encoding="utf-8", errors="replace").read()
+                  r = reason_in(text, method)
+                  if r:
+                      return r
+                  cls = re.search(r"((?:@\w+(?:\([^)]*\))?\s*)*)(?:public\s+|abstract\s+|final\s+)*class\s+\w+(?:<[^>]*>)?\s*(?:extends\s+(\w+))?", text)
+                  if cls and "@Ignore" in (cls.group(1) or ""):
+                      return "class-level @Ignore in source"
+                  parent = cls.group(2) if cls else None
+                  cands = src_index.get(parent or "", [])
+                  path = cands[0] if cands else None
+              return "skipped by JUnit (no @Ignore/Assume found in source)"
+
+          # Gradle 1.3 leaves skipped tests out of its JUnit XML; the init script records them here.
+          skips = []
+          skip_file = os.path.join(os.environ["RUNNER_TEMP"], "seal-skipped.txt")
+          if os.path.exists(skip_file):
+              for line in open(skip_file):
+                  parts = line.strip().split("|")
+                  if len(parts) == 3:
+                      skips.append(tuple(parts))
+          grand = dict(tests=0, failures=0, errors=0, skipped=0)
+          for mod in MODULES:
+              tot = dict(tests=0, failures=0, errors=0, skipped=sum(1 for s in skips if s[0] == mod))
+              tot["tests"] += tot["skipped"]
+              for f in sorted(glob.glob(os.path.join(mod, "build/test-results/TEST-*.xml"))):
+                  root = ET.parse(f).getroot()
+                  for tc in root.iter("testcase"):
+                      tot["tests"] += 1
+                      if tc.find("failure") is not None:
+                          tot["failures"] += 1
+                      elif tc.find("error") is not None:
+                          tot["errors"] += 1
+              passed = tot["tests"] - tot["failures"] - tot["errors"] - tot["skipped"]
+              print("JUNIT XML TOTALS [%s]: %d tests, %d passed, %d failed, %d errors, %d skipped" % (mod, tot["tests"], passed, tot["failures"], tot["errors"], tot["skipped"]))
+              for k in grand:
+                  grand[k] += tot[k]
+          print("")
+          print("SKIPPED TESTS (%d), one line each with the reason:" % len(skips))
+          for mod, cls, meth in skips:
+              print("  SKIPPED [%s] %s.%s -- %s" % (mod, cls, meth, skip_reason(cls, meth)))
+          passed = grand["tests"] - grand["failures"] - grand["errors"] - grand["skipped"]
+          print("")
+          print("TEST TOTALS (spring-web + spring-core + spring-oxm + spring-webmvc): %d tests, %d passed, %d failed, %d errors, %d skipped" % (grand["tests"], passed, grand["failures"], grand["errors"], grand["skipped"]))
+          sys.exit(1 if grand["tests"] == 0 or grand["failures"] or grand["errors"] else 0)
+          EOF
+          python3 "$RUNNER_TEMP/seal-report.py"
