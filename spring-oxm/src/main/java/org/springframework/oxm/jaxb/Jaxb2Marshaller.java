@@ -62,12 +62,14 @@ import javax.xml.stream.XMLStreamWriter;
 import javax.xml.transform.Result;
 import javax.xml.transform.Source;
 import javax.xml.transform.sax.SAXSource;
+import javax.xml.transform.stream.StreamSource;
 import javax.xml.validation.Schema;
 import javax.xml.validation.SchemaFactory;
 
 import org.apache.commons.logging.Log;
 import org.apache.commons.logging.LogFactory;
 import org.w3c.dom.ls.LSResourceResolver;
+import org.xml.sax.EntityResolver;
 import org.xml.sax.InputSource;
 import org.xml.sax.SAXException;
 import org.xml.sax.XMLReader;
@@ -174,6 +176,10 @@ public class Jaxb2Marshaller
 	private volatile JAXBContext jaxbContext;
 
 	private Schema schema;
+
+	private boolean supportDtd = false;
+
+	private boolean processExternalEntities = false;
 
 
 	/**
@@ -384,6 +390,45 @@ public class Jaxb2Marshaller
 	 */
 	public void setMappedClass(Class<?> mappedClass) {
 		this.mappedClass = mappedClass;
+	}
+
+	/**
+	 * Indicates whether DTD parsing should be supported.
+	 * <p>Default is {@code false} meaning that DTD is disabled.
+	 */
+	public void setSupportDtd(boolean supportDtd) {
+		this.supportDtd = supportDtd;
+	}
+
+	/**
+	 * Whether DTD parsing is supported.
+	 */
+	public boolean isSupportDtd() {
+		return this.supportDtd;
+	}
+
+	/**
+	 * Indicates whether external XML entities are processed when unmarshalling.
+	 * <p>Default is {@code false}, meaning that external entities are not resolved.
+	 * <p>Affects unmarshalling when the {@code Source} passed to
+	 * {@link #unmarshal(Source)} is a {@link SAXSource} or {@link StreamSource}.
+	 * It has no effect for {@link javax.xml.transform.dom.DOMSource} or
+	 * {@link javax.xml.transform.stax.StAXSource} instances.
+	 * <p><strong>Note:</strong> setting this option to {@code true} also
+	 * automatically sets {@link #setSupportDtd} to {@code true}.
+	 */
+	public void setProcessExternalEntities(boolean processExternalEntities) {
+		this.processExternalEntities = processExternalEntities;
+		if (processExternalEntities) {
+			setSupportDtd(true);
+		}
+	}
+
+	/**
+	 * Returns the configured value for whether XML external entities are allowed.
+	 */
+	public boolean isProcessExternalEntities() {
+		return this.processExternalEntities;
 	}
 
 	public void setBeanClassLoader(ClassLoader classLoader) {
@@ -719,15 +764,90 @@ public class Jaxb2Marshaller
 			if (StaxUtils.isStaxSource(source)) {
 				return unmarshalStaxSource(unmarshaller, source);
 			}
-			else if (this.mappedClass != null) {
-				return unmarshaller.unmarshal(source, this.mappedClass);
-			}
 			else {
-				return unmarshaller.unmarshal(source);
+				source = processSource(source);
+				if (this.mappedClass != null) {
+					return unmarshaller.unmarshal(source, this.mappedClass);
+				}
+				else {
+					return unmarshaller.unmarshal(source);
+				}
 			}
+		}
+		catch (NullPointerException ex) {
+			if (!isSupportDtd()) {
+				throw new UnmarshallingFailureException("NPE while unmarshalling. " +
+						"This can happen on JDK 1.6 due to the presence of DTD " +
+						"declarations, which are disabled.", ex);
+			}
+			throw ex;
 		}
 		catch (JAXBException ex) {
 			throw convertJaxbException(ex);
+		}
+	}
+
+	/**
+	 * Process the given source, applying DTD and external entity settings.
+	 */
+	protected Source processSource(Source source) {
+		if (source instanceof StreamSource) {
+			StreamSource streamSource = (StreamSource) source;
+			InputSource inputSource;
+			if (streamSource.getInputStream() != null) {
+				inputSource = new InputSource(streamSource.getInputStream());
+			}
+			else if (streamSource.getReader() != null) {
+				inputSource = new InputSource(streamSource.getReader());
+			}
+			else {
+				inputSource = new InputSource(streamSource.getSystemId());
+			}
+			try {
+				XMLReader xmlReader = XMLReaderFactory.createXMLReader();
+				xmlReader.setFeature("http://apache.org/xml/features/disallow-doctype-decl", !isSupportDtd());
+				String name = "http://xml.org/sax/features/external-general-entities";
+				xmlReader.setFeature(name, isProcessExternalEntities());
+				if (!isProcessExternalEntities()) {
+					xmlReader.setEntityResolver(new EntityResolver() {
+						public InputSource resolveEntity(String publicId, String systemId) {
+							return new InputSource(new java.io.StringReader(""));
+						}
+					});
+				}
+				return new SAXSource(xmlReader, inputSource);
+			}
+			catch (SAXException ex) {
+				logger.warn("Processing of external entities could not be disabled", ex);
+				return source;
+			}
+		}
+		else if (source instanceof SAXSource) {
+			SAXSource saxSource = (SAXSource) source;
+			try {
+				XMLReader xmlReader = saxSource.getXMLReader();
+				if (xmlReader == null) {
+					xmlReader = XMLReaderFactory.createXMLReader();
+				}
+				xmlReader.setFeature("http://apache.org/xml/features/disallow-doctype-decl", !isSupportDtd());
+				String name = "http://xml.org/sax/features/external-general-entities";
+				xmlReader.setFeature(name, isProcessExternalEntities());
+				if (!isProcessExternalEntities()) {
+					xmlReader.setEntityResolver(new EntityResolver() {
+						public InputSource resolveEntity(String publicId, String systemId) {
+							return new InputSource(new java.io.StringReader(""));
+						}
+					});
+				}
+				saxSource = new SAXSource(xmlReader, saxSource.getInputSource());
+			}
+			catch (SAXException ex) {
+				logger.warn("Processing of external entities could not be disabled", ex);
+			}
+			return saxSource;
+		}
+		else {
+			return source;
 		}
 	}
 

@@ -1,5 +1,5 @@
 /*
- * Copyright 2002-2013 the original author or authors.
+ * Copyright 2002-2015 the original author or authors.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -57,16 +57,45 @@ import org.springframework.util.xml.StaxUtils;
  */
 public class SourceHttpMessageConverter<T extends Source> extends AbstractXmlHttpMessageConverter<T> {
 
+	private boolean supportDtd = false;
+
 	private boolean processExternalEntities = false;
 
+
+	/**
+	 * Indicates whether DTD parsing should be supported.
+	 * <p>Default is {@code false} meaning that DTD is disabled.
+	 */
+	public void setSupportDtd(boolean supportDtd) {
+		this.supportDtd = supportDtd;
+	}
+
+	/**
+	 * Whether DTD parsing is supported.
+	 */
+	public boolean isSupportDtd() {
+		return this.supportDtd;
+	}
 
 	/**
 	 * Indicates whether external XML entities are processed when converting
 	 * to a Source.
 	 * <p>Default is {@code false}, meaning that external entities are not resolved.
+	 * <p><strong>Note:</strong> setting this option to {@code true} also
+	 * automatically sets {@link #setSupportDtd} to {@code true}.
 	 */
 	public void setProcessExternalEntities(boolean processExternalEntities) {
 		this.processExternalEntities = processExternalEntities;
+		if (processExternalEntities) {
+			setSupportDtd(true);
+		}
+	}
+
+	/**
+	 * Whether external XML entities are processed when converting to a Source.
+	 */
+	public boolean isProcessExternalEntities() {
+		return this.processExternalEntities;
 	}
 
 	@Override
@@ -101,10 +130,28 @@ public class SourceHttpMessageConverter<T extends Source> extends AbstractXmlHtt
 		try {
 			DocumentBuilderFactory documentBuilderFactory = DocumentBuilderFactory.newInstance();
 			documentBuilderFactory.setNamespaceAware(true);
-			documentBuilderFactory.setFeature("http://xml.org/sax/features/external-general-entities", processExternalEntities);
+			documentBuilderFactory.setFeature(
+					"http://apache.org/xml/features/disallow-doctype-decl", !isSupportDtd());
+			documentBuilderFactory.setFeature(
+					"http://xml.org/sax/features/external-general-entities", isProcessExternalEntities());
 			DocumentBuilder documentBuilder = documentBuilderFactory.newDocumentBuilder();
+			if (!isProcessExternalEntities()) {
+				documentBuilder.setEntityResolver(new org.xml.sax.EntityResolver() {
+					public org.xml.sax.InputSource resolveEntity(String publicId, String systemId) {
+						return new org.xml.sax.InputSource(new java.io.StringReader(""));
+					}
+				});
+			}
 			Document document = documentBuilder.parse(body);
 			return new DOMSource(document);
+		}
+		catch (NullPointerException ex) {
+			if (!isSupportDtd()) {
+				throw new HttpMessageNotReadableException("NPE while unmarshalling. " +
+						"This can happen on JDK 1.6 due to the presence of DTD " +
+						"declarations, which are disabled.", ex);
+			}
+			throw ex;
 		}
 		catch (ParserConfigurationException ex) {
 			throw new HttpMessageNotReadableException("Could not set feature: " + ex.getMessage(), ex);
@@ -117,7 +164,15 @@ public class SourceHttpMessageConverter<T extends Source> extends AbstractXmlHtt
 	private SAXSource readSAXSource(InputStream body) throws IOException {
 		try {
 			XMLReader reader = XMLReaderFactory.createXMLReader();
-			reader.setFeature("http://xml.org/sax/features/external-general-entities", processExternalEntities);
+			reader.setFeature("http://apache.org/xml/features/disallow-doctype-decl", !isSupportDtd());
+			reader.setFeature("http://xml.org/sax/features/external-general-entities", isProcessExternalEntities());
+			if (!isProcessExternalEntities()) {
+				reader.setEntityResolver(new org.xml.sax.EntityResolver() {
+					public org.xml.sax.InputSource resolveEntity(String publicId, String systemId) {
+						return new org.xml.sax.InputSource(new java.io.StringReader(""));
+					}
+				});
+			}
 			byte[] bytes = StreamUtils.copyToByteArray(body);
 			return new SAXSource(reader, new InputSource(new ByteArrayInputStream(bytes)));
 		}
@@ -129,7 +184,15 @@ public class SourceHttpMessageConverter<T extends Source> extends AbstractXmlHtt
 	private Source readStAXSource(InputStream body) {
 		try {
 			XMLInputFactory inputFactory = XMLInputFactory.newFactory();
-			inputFactory.setProperty("javax.xml.stream.isSupportingExternalEntities", processExternalEntities);
+			inputFactory.setProperty(XMLInputFactory.SUPPORT_DTD, isSupportDtd());
+			inputFactory.setProperty(XMLInputFactory.IS_SUPPORTING_EXTERNAL_ENTITIES, isProcessExternalEntities());
+			if (!isProcessExternalEntities()) {
+				inputFactory.setXMLResolver(new javax.xml.stream.XMLResolver() {
+					public Object resolveEntity(String publicID, String systemID, String base, String ns) {
+						return new ByteArrayInputStream(new byte[0]);
+					}
+				});
+			}
 			XMLStreamReader streamReader = inputFactory.createXMLStreamReader(body);
 			return StaxUtils.createStaxSource(streamReader);
 		}

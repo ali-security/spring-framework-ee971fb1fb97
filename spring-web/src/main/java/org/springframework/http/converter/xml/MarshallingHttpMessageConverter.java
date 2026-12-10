@@ -16,9 +16,21 @@
 
 package org.springframework.http.converter.xml;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.StringReader;
+import javax.xml.parsers.ParserConfigurationException;
+import javax.xml.parsers.SAXParserFactory;
 import javax.xml.transform.Result;
 import javax.xml.transform.Source;
+import javax.xml.transform.stream.StreamSource;
+
+import org.xml.sax.Attributes;
+import org.xml.sax.InputSource;
+import org.xml.sax.SAXException;
+import org.xml.sax.XMLReader;
+import org.xml.sax.helpers.DefaultHandler;
 
 import org.springframework.beans.TypeMismatchException;
 import org.springframework.http.HttpHeaders;
@@ -29,6 +41,7 @@ import org.springframework.oxm.MarshallingFailureException;
 import org.springframework.oxm.Unmarshaller;
 import org.springframework.oxm.UnmarshallingFailureException;
 import org.springframework.util.Assert;
+import org.springframework.util.StreamUtils;
 
 /**
  * Implementation of {@link org.springframework.http.converter.HttpMessageConverter HttpMessageConverter}
@@ -49,6 +62,8 @@ public class MarshallingHttpMessageConverter extends AbstractXmlHttpMessageConve
 	private Marshaller marshaller;
 
 	private Unmarshaller unmarshaller;
+
+	private boolean supportDtd = false;
 
 
 	/**
@@ -103,6 +118,24 @@ public class MarshallingHttpMessageConverter extends AbstractXmlHttpMessageConve
 		this.unmarshaller = unmarshaller;
 	}
 
+	/**
+	 * Indicates whether DTD parsing should be supported.
+	 * <p>Default is {@code false}: a request body that declares a DTD is rejected
+	 * before it reaches the {@link Unmarshaller}, which blocks external entity (XXE)
+	 * and entity expansion attacks whatever parser the unmarshaller uses.
+	 * {@code true} hands every body to the unmarshaller unchecked, as before.
+	 */
+	public void setSupportDtd(boolean supportDtd) {
+		this.supportDtd = supportDtd;
+	}
+
+	/**
+	 * Whether DTD parsing is supported.
+	 */
+	public boolean isSupportDtd() {
+		return this.supportDtd;
+	}
+
 
 	@Override
 	public boolean supports(Class<?> clazz) {
@@ -113,7 +146,7 @@ public class MarshallingHttpMessageConverter extends AbstractXmlHttpMessageConve
 	protected Object readFromSource(Class<?> clazz, HttpHeaders headers, Source source) throws IOException {
 		Assert.notNull(this.unmarshaller, "Property 'unmarshaller' is required");
 		try {
-			Object result = this.unmarshaller.unmarshal(source);
+			Object result = this.unmarshaller.unmarshal(processSource(source));
 			if (!clazz.isInstance(result)) {
 				throw new TypeMismatchException(result, clazz);
 			}
@@ -124,6 +157,47 @@ public class MarshallingHttpMessageConverter extends AbstractXmlHttpMessageConve
 		}
 	}
 
+	/**
+	 * Unless DTDs are supported, buffer a {@link StreamSource} body and reject it
+	 * if its prolog declares a DTD (CVE-2014-0225, CVE-2015-3192). The prolog is
+	 * read with external entities and external DTDs disabled, and the unmarshaller
+	 * then gets a {@code StreamSource} over the same bytes.
+	 */
+	private Source processSource(Source source) throws IOException {
+		if (this.supportDtd || !(source instanceof StreamSource)) {
+			return source;
+		}
+		StreamSource streamSource = (StreamSource) source;
+		InputStream inputStream = streamSource.getInputStream();
+		if (inputStream == null) {
+			return source;
+		}
+		byte[] body = StreamUtils.copyToByteArray(inputStream);
+		try {
+			SAXParserFactory factory = SAXParserFactory.newInstance();
+			factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
+			factory.setFeature("http://xml.org/sax/features/external-general-entities", false);
+			factory.setFeature("http://xml.org/sax/features/external-parameter-entities", false);
+			XMLReader xmlReader = factory.newSAXParser().getXMLReader();
+			Prolog prolog = new Prolog();
+			xmlReader.setContentHandler(prolog);
+			xmlReader.setEntityResolver(prolog);
+			xmlReader.parse(new InputSource(new ByteArrayInputStream(body)));
+		}
+		catch (RootElementReached ex) {
+			StreamSource result = new StreamSource(new ByteArrayInputStream(body), streamSource.getSystemId());
+			result.setPublicId(streamSource.getPublicId());
+			return result;
+		}
+		catch (SAXException ex) {
+			throw new HttpMessageNotReadableException("Could not read XML: " + ex.getMessage(), ex);
+		}
+		catch (ParserConfigurationException ex) {
+			throw new HttpMessageNotReadableException("Could not read XML: " + ex.getMessage(), ex);
+		}
+		throw new HttpMessageNotReadableException("Could not read XML: no root element");
+	}
+
 	@Override
 	protected void writeToResult(Object o, HttpHeaders headers, Result result) throws IOException {
 		Assert.notNull(this.marshaller, "Property 'marshaller' is required");
@@ -132,6 +206,28 @@ public class MarshallingHttpMessageConverter extends AbstractXmlHttpMessageConve
 		}
 		catch (MarshallingFailureException ex) {
 			throw new HttpMessageNotWritableException("Could not write [" + o + "]", ex);
+		}
+	}
+
+
+	/** Thrown at the first element, where the prolog (and any DOCTYPE) has ended. */
+	@SuppressWarnings("serial")
+	private static class RootElementReached extends SAXException {
+	}
+
+
+	/** Stops at the root element; a DOCTYPE before it fails the parse (disallow-doctype-decl). */
+	private static class Prolog extends DefaultHandler {
+
+		@Override
+		public void startElement(String uri, String localName, String qName, Attributes attributes)
+				throws SAXException {
+			throw new RootElementReached();
+		}
+
+		@Override
+		public InputSource resolveEntity(String publicId, String systemId) {
+			return new InputSource(new StringReader(""));
 		}
 	}
 
