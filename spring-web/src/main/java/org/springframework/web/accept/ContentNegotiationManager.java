@@ -28,6 +28,7 @@ import org.springframework.http.MediaType;
 import org.springframework.util.Assert;
 import org.springframework.web.HttpMediaTypeNotAcceptableException;
 import org.springframework.web.context.request.NativeWebRequest;
+import org.springframework.web.context.request.RequestAttributes;
 
 /**
  * This class is used to determine the requested {@linkplain MediaType media types}
@@ -56,6 +57,15 @@ public class ContentNegotiationManager implements ContentNegotiationStrategy, Me
 	private final Set<MediaTypeFileExtensionResolver> fileExtensionResolvers =
 			new LinkedHashSet<MediaTypeFileExtensionResolver>();
 
+	/*
+	 * Request attribute that ServletServerHttpResponse reads for its Reflected File Download
+	 * protection (CVE-2015-5211): the file extensions registered when this manager was built.
+	 */
+	private static final String REGISTERED_FILE_EXTENSIONS_ATTRIBUTE =
+			ContentNegotiationManager.class.getName() + ".registeredFileExtensions";
+
+	private Set<String> registeredFileExtensions = Collections.emptySet();
+
 
 	/**
 	 * Create an instance with the given ContentNegotiationStrategy instances.
@@ -71,6 +81,7 @@ public class ContentNegotiationManager implements ContentNegotiationStrategy, Me
 				this.fileExtensionResolvers.add((MediaTypeFileExtensionResolver) strategy);
 			}
 		}
+		this.registeredFileExtensions = snapshotFileExtensions();
 	}
 
 	/**
@@ -87,6 +98,7 @@ public class ContentNegotiationManager implements ContentNegotiationStrategy, Me
 				this.fileExtensionResolvers.add((MediaTypeFileExtensionResolver) strategy);
 			}
 		}
+		this.registeredFileExtensions = snapshotFileExtensions();
 	}
 
 	/**
@@ -107,6 +119,7 @@ public class ContentNegotiationManager implements ContentNegotiationStrategy, Me
 	 */
 	public void addFileExtensionResolvers(MediaTypeFileExtensionResolver... resolvers) {
 		this.fileExtensionResolvers.addAll(Arrays.asList(resolvers));
+		this.registeredFileExtensions = snapshotFileExtensions();
 	}
 
 	/**
@@ -117,6 +130,8 @@ public class ContentNegotiationManager implements ContentNegotiationStrategy, Me
 	 * @throws HttpMediaTypeNotAcceptableException if the requested media types cannot be parsed
 	 */
 	public List<MediaType> resolveMediaTypes(NativeWebRequest webRequest) throws HttpMediaTypeNotAcceptableException {
+		webRequest.setAttribute(REGISTERED_FILE_EXTENSIONS_ATTRIBUTE, this.registeredFileExtensions,
+				RequestAttributes.SCOPE_REQUEST);
 		for (ContentNegotiationStrategy strategy : this.contentNegotiationStrategies) {
 			List<MediaType> mediaTypes = strategy.resolveMediaTypes(webRequest);
 			if (!mediaTypes.isEmpty()) {
@@ -148,6 +163,10 @@ public class ContentNegotiationManager implements ContentNegotiationStrategy, Me
 			result.addAll(resolver.getAllFileExtensions());
 		}
 		return new ArrayList<String>(result);
+	}
+
+	private Set<String> snapshotFileExtensions() {
+		return Collections.unmodifiableSet(new LinkedHashSet<String>(getAllFileExtensions()));
 	}
 
 }
