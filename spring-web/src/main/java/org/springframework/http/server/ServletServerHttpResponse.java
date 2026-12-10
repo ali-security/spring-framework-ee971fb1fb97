@@ -63,12 +63,18 @@ public class ServletServerHttpResponse implements ServerHttpResponse {
 	private static final String PRODUCIBLE_MEDIA_TYPES_ATTRIBUTE =
 			"org.springframework.web.servlet.HandlerMapping.producibleMediaTypes";
 
-	private static final UrlPathHelper RAW_URL_PATH_HELPER = new UrlPathHelper();
+	/* Full, encoded request URI: unlike setRemoveSemicolonContent(false) it keeps ";jsessionid=" too */
+	private static final UrlPathHelper RAW_URL_PATH_HELPER = new UrlPathHelper() {
+
+		@Override
+		public String removeSemicolonContent(String requestUri) {
+			return requestUri;
+		}
+	};
 
 	private static final UrlPathHelper DECODING_URL_PATH_HELPER = new UrlPathHelper();
 
 	static {
-		RAW_URL_PATH_HELPER.setRemoveSemicolonContent(false);
 		RAW_URL_PATH_HELPER.setUrlDecode(false);
 	}
 

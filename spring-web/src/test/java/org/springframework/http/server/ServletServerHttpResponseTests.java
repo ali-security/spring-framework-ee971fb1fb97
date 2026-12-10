@@ -116,6 +116,10 @@ public class ServletServerHttpResponseTests {
 		assertContentDisposition(manager, true, "/hello.json;a=b;setup%2Edataless", "encoded dot in path params");
 		assertContentDisposition(manager, true, "/hello.dataless%3Bsetup.bat", "encoded dot in path params");
 
+		// CVE-2020-5421: a jsessionid path parameter must not hide an extension
+		assertContentDisposition(manager, true, "/hello.json;jsessionid=setup.bat", "unknown ext in jsessionid");
+		assertContentDisposition(manager, true, "/hello.json;JSESSIONID=setup.bat", "unknown ext in JSESSIONID");
+
 		MockHttpServletRequest request = new MockHttpServletRequest("GET", "/bonjour");
 		request.setAttribute(WebUtils.FORWARD_REQUEST_URI_ATTRIBUTE, "/hello.bat");
 		assertContentDisposition(manager, true, request, "forwarded URL");
