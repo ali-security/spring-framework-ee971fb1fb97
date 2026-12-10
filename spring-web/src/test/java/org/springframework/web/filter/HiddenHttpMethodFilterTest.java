@@ -58,6 +58,45 @@ public class HiddenHttpMethodFilterTest {
 	}
 
 	@Test
+	public void filterWithParameterDisallowedMethods() throws IOException, ServletException {
+		for (String method : new String[] {"trace", "head", "options"}) {
+			MockHttpServletRequest request = new MockHttpServletRequest("POST", "/hotels");
+			request.addParameter("_method", method);
+			MockHttpServletResponse response = new MockHttpServletResponse();
+
+			FilterChain filterChain = new FilterChain() {
+
+				@Override
+				public void doFilter(ServletRequest filterRequest, ServletResponse filterResponse)
+						throws IOException, ServletException {
+					assertEquals("Invalid method", "POST", ((HttpServletRequest) filterRequest).getMethod());
+				}
+			};
+			filter.doFilter(request, response, filterChain);
+		}
+	}
+
+	@Test
+	public void filterWithParameterAllowedMethods() throws IOException, ServletException {
+		for (String method : new String[] {"put", "patch"}) {
+			MockHttpServletRequest request = new MockHttpServletRequest("POST", "/hotels");
+			request.addParameter("_method", method);
+			MockHttpServletResponse response = new MockHttpServletResponse();
+
+			final String expected = method.toUpperCase();
+			FilterChain filterChain = new FilterChain() {
+
+				@Override
+				public void doFilter(ServletRequest filterRequest, ServletResponse filterResponse)
+						throws IOException, ServletException {
+					assertEquals("Invalid method", expected, ((HttpServletRequest) filterRequest).getMethod());
+				}
+			};
+			filter.doFilter(request, response, filterChain);
+		}
+	}
+
+	@Test
 	public void filterWithNoParameter() throws IOException, ServletException {
 		MockHttpServletRequest request = new MockHttpServletRequest("POST", "/hotels");
 		MockHttpServletResponse response = new MockHttpServletResponse();
