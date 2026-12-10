@@ -20,8 +20,12 @@ import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.StringReader;
+import java.lang.reflect.Field;
 import java.nio.charset.Charset;
+import java.security.SecureRandom;
+import java.util.Arrays;
 import java.util.List;
+import java.util.Random;
 
 import javax.xml.transform.Source;
 import javax.xml.transform.stream.StreamSource;
@@ -159,6 +163,31 @@ public class FormHttpMessageConverterTests {
 		assertEquals("xml", item.getFieldName());
 		assertEquals("text/xml", item.getContentType());
 		verify(outputMessage.getBody(), never()).close();
+	}
+
+	@Test  // SPR-16635 / CVE-2018-1272: multipart boundary must use a cryptographically strong PRNG
+	public void multipartBoundaryUsesSecureRandom() throws Exception {
+		FormHttpMessageConverter formConverter = new FormHttpMessageConverter();
+		Field rndField = FormHttpMessageConverter.class.getDeclaredField("rnd");
+		rndField.setAccessible(true);
+		Random rnd = (Random) rndField.get(formConverter);
+		assertTrue("Multipart boundary must be generated with a SecureRandom", rnd instanceof SecureRandom);
+	}
+
+	@Test  // SPR-16635 / CVE-2018-1272: generated boundaries must not be predictable/repeated
+	public void multipartBoundaryIsNotConstant() throws Exception {
+		BoundaryExposingConverter formConverter = new BoundaryExposingConverter();
+		byte[] first = formConverter.boundary();
+		byte[] second = formConverter.boundary();
+		assertFalse("Generated multipart boundaries must differ", Arrays.equals(first, second));
+	}
+
+	// Exposes the protected generateMultipartBoundary() for testing.
+	private static class BoundaryExposingConverter extends FormHttpMessageConverter {
+
+		public byte[] boundary() {
+			return generateMultipartBoundary();
+		}
 	}
 
 	private static class MockHttpOutputMessageRequestContext implements RequestContext {
