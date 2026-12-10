@@ -248,5 +248,66 @@ public class HttpHeadersTests {
 				headers.getFirst("Content-Disposition"));
 	}
 
+	@Test
+	public void contentDispositionWithBackslashInName() {
+		headers.setContentDispositionFormData("foo\"bar", "foo.txt");
+		assertEquals("Invalid Content-Disposition header", "form-data; name=\"foo\\\"bar\"; filename=\"foo.txt\"",
+				headers.getFirst("Content-Disposition"));
+
+		headers.setContentDispositionFormData("foo\\bar", null);
+		assertEquals("Invalid Content-Disposition header", "form-data; name=\"foo\\\\bar\"",
+				headers.getFirst("Content-Disposition"));
+	}
+
+	@Test
+	public void contentDispositionWithQuotesInFilename() {
+		assertContentDispositionFilename("\"foo.txt", "\\\"foo.txt");
+		assertContentDispositionFilename("\\\"foo.txt", "\\\\\\\"foo.txt");
+		assertContentDispositionFilename("\\\\\"foo.txt", "\\\\\\\\\\\"foo.txt");
+		assertContentDispositionFilename("\"\"foo.txt", "\\\"\\\"foo.txt");
+		assertContentDispositionFilename("foo.txt\\", "foo.txt\\\\");
+		assertContentDispositionFilename("foo.txt\\\\", "foo.txt\\\\\\\\");
+		assertContentDispositionFilename("D:\\foo\\bar.txt", "D:\\\\foo\\\\bar.txt");
+	}
+
+	@Test
+	public void contentDispositionStripsControlCharacters() {
+		headers.setContentDispositionFormData("foo\u0000\u0001\u001F\u007Fbar", "foo\tbar\u0000.txt");
+		assertEquals("Invalid Content-Disposition header", "form-data; name=\"foobar\"; filename=\"foobar.txt\"",
+				headers.getFirst("Content-Disposition"));
+	}
+
+	@Test
+	public void contentDispositionStripsCrLfFromName() {
+		headers.setContentDispositionFormData("foo\r\nX-Injected: 1", null);
+		String value = headers.getFirst("Content-Disposition");
+		assertEquals("Invalid Content-Disposition header", "form-data; name=\"fooX-Injected: 1\"", value);
+		assertFalse("CR must be stripped from Content-Disposition", value.indexOf('\r') != -1);
+		assertFalse("LF must be stripped from Content-Disposition", value.indexOf('\n') != -1);
+	}
+
+	@Test
+	public void contentDispositionStripsCrLfFromFilename() {
+		headers.setContentDispositionFormData("file", "foo.txt\"\r\nX-Injected: 1\r\n\r\nbody");
+		String value = headers.getFirst("Content-Disposition");
+		assertEquals("Invalid Content-Disposition header",
+				"form-data; name=\"file\"; filename=\"foo.txt\\\"X-Injected: 1body\"", value);
+		assertFalse("CR must be stripped from Content-Disposition", value.indexOf('\r') != -1);
+		assertFalse("LF must be stripped from Content-Disposition", value.indexOf('\n') != -1);
+	}
+
+	@Test
+	public void contentDispositionCannotBreakOutOfQuotedName() {
+		headers.setContentDispositionFormData("foo\"; filename=\"evil.sh", null);
+		assertEquals("Invalid Content-Disposition header", "form-data; name=\"foo\\\"; filename=\\\"evil.sh\"",
+				headers.getFirst("Content-Disposition"));
+	}
+
+	private void assertContentDispositionFilename(String input, String output) {
+		headers.setContentDispositionFormData("name", input);
+		assertEquals("Invalid Content-Disposition header", "form-data; name=\"name\"; filename=\"" + output + "\"",
+				headers.getFirst("Content-Disposition"));
+	}
+
 
 }

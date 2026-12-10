@@ -259,10 +259,10 @@ public class HttpHeaders implements MultiValueMap<String, String>, Serializable 
 	public void setContentDispositionFormData(String name, String filename) {
 		Assert.notNull(name, "'name' must not be null");
 		StringBuilder builder = new StringBuilder("form-data; name=\"");
-		builder.append(name).append('\"');
+		appendName(builder, name).append('\"');
 		if (filename != null) {
 			builder.append("; filename=\"");
-			builder.append(filename).append('\"');
+			appendName(builder, filename).append('\"');
 		}
 		set(CONTENT_DISPOSITION, builder.toString());
 	}
@@ -498,6 +498,22 @@ public class HttpHeaders implements MultiValueMap<String, String>, Serializable 
 		SimpleDateFormat dateFormat = new SimpleDateFormat(DATE_FORMATS[0], Locale.US);
 		dateFormat.setTimeZone(GMT);
 		set(headerName, dateFormat.format(new Date(date)));
+	}
+
+	private static StringBuilder appendName(StringBuilder buffer, String name) {
+		for (int i = 0; i < name.length(); i++) {
+			char c = name.charAt(i);
+			// strip control characters
+			if (c <= 0x1F || c == 0x7F) {
+				continue;
+			}
+			// encode quoted pairs
+			if (c == '"' || c == '\\') {
+				buffer.append('\\');
+			}
+			buffer.append(c);
+		}
+		return buffer;
 	}
 
 	// Single string methods

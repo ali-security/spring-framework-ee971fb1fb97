@@ -37,6 +37,7 @@ import org.apache.commons.fileupload.RequestContext;
 import org.apache.commons.fileupload.disk.DiskFileItemFactory;
 import org.junit.Before;
 import org.junit.Test;
+import org.springframework.core.io.ByteArrayResource;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.core.io.Resource;
 import org.springframework.http.HttpEntity;
@@ -163,6 +164,43 @@ public class FormHttpMessageConverterTests {
 		assertEquals("xml", item.getFieldName());
 		assertEquals("text/xml", item.getContentType());
 		verify(outputMessage.getBody(), never()).close();
+	}
+
+	@Test
+	public void writeMultipartWithControlCharactersInNameAndFilename() throws Exception {
+		MultiValueMap<String, Object> parts = new LinkedMultiValueMap<String, Object>();
+		parts.add("name\r\nX-Injected: 1", "value");
+		Resource resource = new ByteArrayResource(new byte[] {'f', 'o', 'o'}) {
+			@Override
+			public String getFilename() {
+				return "file\"\r\nX-Injected: 2\r\n\r\n.txt";
+			}
+		};
+		parts.add("file", resource);
+
+		MockHttpOutputMessage outputMessage = new MockHttpOutputMessage();
+		converter.write(parts, MediaType.MULTIPART_FORM_DATA, outputMessage);
+
+		String body = outputMessage.getBodyAsString(Charset.forName("US-ASCII"));
+		assertFalse("Injected header found in multipart body", body.contains("\r\nX-Injected"));
+		assertTrue("Invalid Content-Disposition header",
+				body.contains("Content-Disposition: form-data; name=\"nameX-Injected: 1\"\r\n"));
+		assertTrue("Invalid Content-Disposition header",
+				body.contains("Content-Disposition: form-data; name=\"file\"; filename=\"file\\\"X-Injected: 2.txt\"\r\n"));
+
+		FileItemFactory fileItemFactory = new DiskFileItemFactory();
+		FileUpload fileUpload = new FileUpload(fileItemFactory);
+		List items = fileUpload.parseRequest(new MockHttpOutputMessageRequestContext(outputMessage));
+		assertEquals(2, items.size());
+		FileItem item = (FileItem) items.get(0);
+		assertTrue(item.isFormField());
+		assertEquals("nameX-Injected: 1", item.getFieldName());
+		assertEquals("value", item.getString());
+
+		item = (FileItem) items.get(1);
+		assertFalse(item.isFormField());
+		assertEquals("file", item.getFieldName());
+		assertEquals("foo", item.getString());
 	}
 
 	@Test  // SPR-16635 / CVE-2018-1272: multipart boundary must use a cryptographically strong PRNG
